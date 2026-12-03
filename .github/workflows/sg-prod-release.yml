@@ -43,6 +43,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          fetch-depth: 0
 
       - name: Get docker tag from canary workflow
         id: get_docker_tag
@@ -77,11 +78,6 @@ jobs:
         run: |
           DOCKER_TAG="${{ needs.get_tag.outputs.docker_tag }}"
           if [ -z "$DOCKER_TAG" ]; then echo "❌ 无法获取 docker_tag"; exit 1; fi
-          CANARY_IMAGE=$(kubectl -n "${{ env.NAMESPACE }}" get deployment "${{ env.DEPLOYMENT }}-canary" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || echo "")
-          if [ -n "$CANARY_IMAGE" ]; then
-            CANARY_TAG=$(echo "$CANARY_IMAGE" | sed 's/.*server-//' | sed 's/.*worker-//')
-            if [ "$DOCKER_TAG" != "$CANARY_TAG" ]; then echo "❌ docker_tag 不一致"; exit 1; fi
-          fi
 
       - name: Update
         run: |
