@@ -31,6 +31,8 @@ env:
   REPO_PASSWD: ${{ secrets.ALI_DOCKER_REGISTRY_PASSWD_PENGHAO }}
   FEISHU_WEBHOOK_URL_PROD_SH: ${{ secrets.FEISHU_WEBHOOK_URL_PROD_SH }}
   KUBECONFIG_PROD_SH: ${{ secrets.KUBECONFIG_PROD_SH }}
+  # 手动选错分支也不改变发布所用代码和取 tag 范围。
+  CODE_REF: main
 
 permissions:
   contents: read
@@ -68,7 +70,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
           fetch-depth: 0
 
       - name: Get docker tag from canary workflow
@@ -78,6 +80,7 @@ jobs:
           workflow: sh-prod-canary.yml
           repository: ${{ github.repository }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ${{ env.CODE_REF }}
     outputs:
       docker_tag: ${{ steps.get_docker_tag.outputs.docker_tag }}
       run_id: ${{ steps.get_docker_tag.outputs.run_id }}
@@ -92,7 +95,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
 
       - name: Setup kubectl
         uses: ./.github/actions/setup-kubectl-ack
@@ -121,7 +124,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
       - name: Setup kubectl
         uses: ./.github/actions/setup-kubectl-ack
         with:
@@ -139,7 +142,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
       
       - name: Notify Feishu
         id: notify
