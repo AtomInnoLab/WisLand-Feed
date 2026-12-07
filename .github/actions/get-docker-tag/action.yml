@@ -1,5 +1,5 @@
 name: Get Docker Tag from Canary Workflow
-description: Pick the docker_tag whose commit is newest on the releasing branch
+description: Pick the docker_tag from the newest canary build on the releasing branch
 inputs:
   workflow:
     description: Workflow file name to query
@@ -11,9 +11,12 @@ inputs:
   github-token:
     description: GitHub token for API access
     required: true
+  branch:
+    description: Branch whose canary builds can be released
+    required: true
 outputs:
   docker_tag:
-    description: Docker tag of the newest commit on this branch
+    description: Docker tag of the newest canary build on this branch
     value: ${{ steps.read.outputs.docker_tag }}
   run_id:
     description: Workflow run ID
@@ -24,48 +27,50 @@ outputs:
 runs:
   using: composite
   steps:
-  - name: Pick newest docker_tag on this branch
+  - name: Pick newest canary build on this branch
     id: read
     shell: bash
     env:
       GH_TOKEN: ${{ inputs.github-token }}
       WORKFLOW: ${{ inputs.workflow }}
       REPOSITORY: ${{ inputs.repository }}
+      BRANCH: ${{ inputs.branch }}
       SERVER: ${{ github.server_url }}
     run: |
       set -euo pipefail
-      BRANCH=${GITHUB_REF#refs/heads/}
+      git rev-parse --verify "$BRANCH" >/dev/null
+      # branch 由调用方传入：pre 发布用 pre，prod 发布用 main。
+      # 不用 gh run list --branch。PR 合入的 run 上 headBranch 是来源分支，不是合入的 pre 或 main。
+      git rev-list --first-parent -n 30 "$BRANCH" > branch-commits.txt
       RUNS=$(gh run list --repo "$REPOSITORY" --workflow "$WORKFLOW" \
         --status success --limit 30 \
-        --json databaseId,headSha,headBranch,createdAt)
+        --json databaseId,createdAt)
       if [ -z "$RUNS" ] || [ "$RUNS" = "[]" ]; then
         echo "❌ 未找到成功的 canary workflow 运行记录"
         exit 1
       fi
-      echo "$RUNS" | jq -r '.[] | [.databaseId, .headSha, .headBranch, .createdAt] | @tsv' \
-        | while IFS=$'\t' read -r id sha branch created; do
-            git cat-file -e "$sha^{commit}" 2>/dev/null || continue
-            git merge-base --is-ancestor "$sha" HEAD 2>/dev/null || continue
-            date=$(git log -1 --format='%cI' "$sha")
-            printf '%s\t%s\t%s\t%s\n' "$date" "$id" "$sha" "$branch $created"
-          done > candidates.tsv
-      if [ ! -s candidates.tsv ]; then
-        echo "❌ ${BRANCH} 上没有可发布的 canary docker_tag"
-        exit 1
-      fi
+      # createdAt 是统一的 UTC。提交者时间带时区，字符串倒序会把较早的 +08:00 排到较晚的 -08:00 前面。
+      echo "$RUNS" | jq -r '.[] | [.createdAt, .databaseId] | @tsv' \
+        | sort -r > candidates.tsv
       sort -r candidates.tsv | head -5
-      BEST=$(sort -r candidates.tsv | head -1)
-      RUN_ID=$(printf '%s' "$BEST" | cut -f2)
-      SHA=$(printf '%s' "$BEST" | cut -f3)
-      gh run download "$RUN_ID" --repo "$REPOSITORY" --name docker_tag
-      TAG=$(tr -d '\n\r' < docker_tag.txt)
-      if [ -z "$TAG" ]; then
-        echo "❌ run ${RUN_ID} 的 docker_tag 为空"
-        exit 1
-      fi
-      echo "branch=${BRANCH} run=${RUN_ID} commit=${SHA} docker_tag=${TAG}"
-      {
-        echo "docker_tag=$TAG"
-        echo "run_id=$RUN_ID"
-        echo "run_url=${SERVER}/${REPOSITORY}/actions/runs/${RUN_ID}"
-      } >> "$GITHUB_OUTPUT"
+      while IFS=$'\t' read -r created id; do
+        rm -rf tag-artifact
+        gh run download "$id" --repo "$REPOSITORY" --name docker_tag --dir tag-artifact || continue
+        [ -s tag-artifact/docker_tag.txt ] || continue
+        # 产物第二行是实际构建提交。没有第二行的是旧产物，跳过。
+        SHA=$(sed -n '2p' tag-artifact/docker_tag.txt | tr -d '\n\r')
+        [ -n "$SHA" ] || continue
+        # 提交必须在传入分支最近 30 个一阶父提交里，避免 pre 发布拿到 main 的构建。
+        grep -qx "$SHA" branch-commits.txt || continue
+        TAG=$(sed -n '1p' tag-artifact/docker_tag.txt | tr -d '\n\r')
+        [ -n "$TAG" ] || continue
+        echo "branch=${BRANCH} run=${id} commit=${SHA} docker_tag=${TAG}"
+        {
+          echo "docker_tag=$TAG"
+          echo "run_id=$id"
+          echo "run_url=${SERVER}/${REPOSITORY}/actions/runs/${id}"
+        } >> "$GITHUB_OUTPUT"
+        exit 0
+      done < candidates.tsv
+      echo "❌ ${BRANCH} 最近 30 个提交里没有可发布的 canary docker_tag"
+      exit 1
