@@ -25,6 +25,8 @@ env:
   REPO_PASSWD: ${{ secrets.ALI_DOCKER_REGISTRY_PASSWD_PENGHAO }}
   FEISHU_WEBHOOK_URL_PROD_SH: ${{ secrets.FEISHU_WEBHOOK_URL_PROD_SH }}
   KUBECONFIG_PROD_SH: ${{ secrets.KUBECONFIG_PROD_SH }}
+  # prod 固定 main。PR 合入时 GitHub 记录的是来源分支，手动 Run workflow 时记录的是所选分支，都不能拿来决定构建代码。
+  CODE_REF: main
 
 jobs:
   build_and_push:
@@ -37,7 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
 
       - name: Install Rust-stable
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -116,7 +118,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
 
       - name: Setup kubectl
         uses: ./.github/actions/setup-kubectl-ack
@@ -142,7 +144,9 @@ jobs:
 
       - name: Save docker_tag to artifact
         run: |
-          echo "${{ needs.build_and_push.outputs.docker_tag }}" > docker_tag.txt
+          git rev-parse --verify HEAD >/dev/null
+          # 第一行是 tag，第二行是实际构建提交。发布按这个提交判断，不看 GitHub 记录的 headSha。
+          printf '%s\n%s\n' "${{ needs.build_and_push.outputs.docker_tag }}" "$(git rev-parse HEAD)" > docker_tag.txt
 
       - name: Upload docker_tag artifact
         uses: actions/upload-artifact@v5
@@ -155,7 +159,7 @@ jobs:
       - name: Verify docker_tag consistency
         run: |
           EXPECTED_TAG="${{ needs.build_and_push.outputs.docker_tag }}"
-          ACTUAL_TAG=$(cat docker_tag.txt | tr -d '\n\r')
+          ACTUAL_TAG=$(sed -n '1p' docker_tag.txt | tr -d '\n\r')
           if [ "$EXPECTED_TAG" != "$ACTUAL_TAG" ]; then echo "❌ docker_tag 不一致"; exit 1; fi
 
       - name: Notify Feishu - canary
@@ -182,7 +186,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          ref: ${{ env.CODE_REF }}
       
       - name: Notify Feishu - docker_tag mismatch
         uses: ./.github/actions/send-feishu-v2
